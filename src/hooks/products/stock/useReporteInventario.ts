@@ -71,7 +71,9 @@ export function useReporteInventario() {
             "TALLA",
             "COLOR",
             "CLASIFICACIÓN",
-            "STOCK",
+            "STOCK ACTUAL",
+            "STOCK INICIAL",
+            "DIFERENCIA",
             "FECHA INVENTARIO",
             "ESTADO INVENTARIO",
         ];
@@ -114,6 +116,8 @@ export function useReporteInventario() {
                 item.color,
                 item.clasificacion,
                 Number(item.stock),
+                item.stockInicial ?? "",
+                item.diferencia ?? "",
                 item.fechaInventario
                     ? new Date(item.fechaInventario).toLocaleString("es-PE", {
                         timeZone: "America/Lima",

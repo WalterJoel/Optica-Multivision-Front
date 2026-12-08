@@ -77,8 +77,10 @@ export interface IReporteInventarioResponse {
   clasificacion: string;
 
   stock: number;
+  stockInicial: number | null;
+  diferencia: number | null;
   fechaInventario: string | Date | null;
   estadoInventario:
     | EstadoInventario.INVENTARIADO
-    | EstadoInventario.INVENTARIADO;
+    | EstadoInventario.PENDIENTE;
 }

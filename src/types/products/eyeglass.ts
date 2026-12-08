@@ -24,6 +24,7 @@ export interface IEyeglass {
     nombre: string;
     ubicacion?: string;
     cantidad: number;
+    stockAntesInventario?: number;
     tipo: string;
     activo: boolean;
     createdAt?: string;

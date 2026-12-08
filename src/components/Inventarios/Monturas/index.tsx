@@ -1,25 +1,11 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import {
-  Search,
-  Glasses,
-  PackageSearch,
-  CheckCircle,
-  Trash2,
-} from "lucide-react";
+import { Search, Glasses, Trash2 } from "lucide-react";
 import { useSearchEyeglass } from "@/hooks/products/eyeglasses/useSearchEyeglass";
-import { useUpdateStockProductos } from "@/hooks/products/stock/useUpdateStockProductos";
-import {
-  IEyeglass,
-  IReporteInventarioPayload,
-  IUpdateStockProductos,
-} from "@/types/products";
-import {
-  StatusModal,
-  LoadingModal,
-  ModalFrameWrapper,
-} from "@/components/Common/modal";
+import { IEyeglass, IReporteInventarioPayload } from "@/types/products";
+import { StatusModal, LoadingModal } from "@/components/Common/modal";
+import { updateStockProductosService } from "@/services/products/stock";
 import { STATUS_MODAL, TipoProducto } from "@/commons/constants";
 import { BaseButton } from "@/components/Common/Buttons";
 import { useSessionUser } from "@/hooks/session";
@@ -35,14 +21,16 @@ export default function InventarioMonturas() {
   const [lote, setLote] = useState<IEyeglass[]>([]);
   const [boxItem, setBoxItem] = useState<IEyeglass | null>(null);
   const [contador, setContador] = useState(0);
-  const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [typeModal, setTypeModal] = useState<string>("");
   const [openModal, setOpenModal] = useState<boolean>(false);
+  const [statusMessage, setStatusMessage] = useState<string>("");
+  const [idGuardando, setIdGuardando] = useState<string | null>(null);
 
   const [dictStocks, setDictStocks] = useState<{ [key: string]: string }>({});
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const conteoRef = useRef<HTMLInputElement>(null);
 
   // Hooks
   const { sedeId } = useSessionUser();
@@ -52,22 +40,30 @@ export default function InventarioMonturas() {
     searchEyeglass,
   } = useSearchEyeglass();
   const { descargarExcel } = useReporteInventario();
-  const { loading, statusMessage, success, updateStockProductos } =
-    useUpdateStockProductos();
+  const guardando = idGuardando !== null;
+
+  // Solo hay 1 fila: al escanear/seleccionar, el foco va al CONTEO
+  useEffect(() => {
+    if (boxItem && lote.length === 1) {
+      conteoRef.current?.focus();
+    }
+  }, [boxItem, lote]);
+
   const procesarProductoEncontrado = (data: IEyeglass) => {
     const stockId = String(getProductoId(data));
 
-    setLote((prev) => {
-      const existe = prev.some(
-        (item) => String(getProductoId(item)) === stockId,
-      );
-      return existe ? prev : [data, ...prev];
-    });
+    const mismoProducto =
+      lote.length === 1 && String(getProductoId(lote[0])) === stockId;
 
-    setDictStocks((prev) => {
-      const actual = prev[stockId] ?? "0";
-      return { ...prev, [stockId]: String(Number(actual || 0) + 1) };
-    });
+    if (mismoProducto) {
+      setDictStocks((prev) => ({
+        ...prev,
+        [stockId]: String(Number(prev[stockId] || 0) + 1),
+      }));
+    } else {
+      setLote([data]);
+      setDictStocks({ [stockId]: "1" });
+    }
 
     setBoxItem(data);
     setContador((c) => c + 1);
@@ -83,27 +79,10 @@ export default function InventarioMonturas() {
     procesarProductoEncontrado(opt);
     searchEyeglass("");
     setBusqueda("");
-    inputRef.current?.focus();
   };
 
   const updateManual = (stockId: string, valor: string) => {
     setDictStocks((prev) => ({ ...prev, [stockId]: valor }));
-  };
-
-  const productosModificados = lote.filter((p) => {
-    const stockId = String(getProductoId(p));
-    const stockNuevo = dictStocks[stockId];
-    return stockNuevo !== "";
-  });
-
-  const limpiarTablaInventario = () => {
-    setLote([]);
-    setDictStocks({});
-    setContador(0);
-    setBoxItem(null);
-    setBusqueda("");
-    searchEyeglass("");
-    inputRef.current?.focus();
   };
 
   // Eliminar fila
@@ -125,16 +104,40 @@ export default function InventarioMonturas() {
     }
   };
 
-  //  Guardar inventario
-  const guardarInventario = async () => {
-    const payload: IUpdateStockProductos = {
-      items: productosModificados.map((p) => ({
-        productoId: getProductoId(p),
-        cantidad: Number(dictStocks[String(getProductoId(p))]),
-      })),
-    };
-    await updateStockProductos(payload);
-    setIsModalOpen(false);
+  // Guardar el conteo de una fila (Enter en CONTEO)
+  const guardarFila = async (item: IEyeglass) => {
+    const stockId = String(getProductoId(item));
+    const raw = dictStocks[stockId];
+    const cantidad = Number(raw);
+
+    if (!raw || !Number.isInteger(cantidad) || cantidad < 0) {
+      setTypeModal(STATUS_MODAL.ERROR_MODAL);
+      setStatusMessage("Ingresa un conteo válido (entero mayor o igual a 0)");
+      setOpenModal(true);
+      return;
+    }
+
+    setIdGuardando(stockId);
+    try {
+      await updateStockProductosService({
+        items: [{ productoId: getProductoId(item), cantidad }],
+      });
+      eliminarFila(stockId);
+      setTypeModal(STATUS_MODAL.SUCCESS_MODAL);
+      setStatusMessage("Producto actualizado correctamente");
+      setOpenModal(true);
+    } catch (err: any) {
+      const backendMessage = err.response?.data?.message;
+      setTypeModal(STATUS_MODAL.ERROR_MODAL);
+      setStatusMessage(
+        backendMessage
+          ? "Error al actualizar producto: " + backendMessage
+          : "Error al actualizar producto",
+      );
+      setOpenModal(true);
+    } finally {
+      setIdGuardando(null);
+    }
   };
 
   // Reporte de inventario
@@ -146,18 +149,6 @@ export default function InventarioMonturas() {
     await descargarExcel(payload);
   };
 
-  useEffect(() => {
-    if (!loading && (success || statusMessage)) {
-      if (success) {
-        setTypeModal(STATUS_MODAL.SUCCESS_MODAL);
-        limpiarTablaInventario();
-      } else {
-        setTypeModal(STATUS_MODAL.ERROR_MODAL);
-      }
-      setOpenModal(true);
-    }
-  }, [loading, success, statusMessage]);
-
   return (
     <>
       <section className="overflow-hidden pt-[200px] pb-20 bg-beige min-h-screen">
@@ -166,7 +157,7 @@ export default function InventarioMonturas() {
             <header className="bg-white p-4 rounded-2xl border border-blue-light-4 shadow-sm flex items-center gap-6">
               <div className="flex items-center gap-3 pr-5 border-r border-slate-100 min-w-[240px] shrink-0">
                 <div
-                  className={`w-12 h-12 rounded-xl flex items-center justify-center text-white font-black text-xl shadow-md transition-colors ${loading ? "bg-orange-400 animate-pulse" : "bg-blue"}`}
+                  className={`w-12 h-12 rounded-xl flex items-center justify-center text-white font-black text-xl shadow-md transition-colors ${guardando ? "bg-orange-400 animate-pulse" : "bg-blue"}`}
                 >
                   {contador}
                 </div>
@@ -182,7 +173,7 @@ export default function InventarioMonturas() {
 
               <div className="flex-1 relative">
                 <Search
-                  className={`absolute left-4 top-1/2 -translate-y-1/2 ${loading ? "text-blue animate-spin" : "text-slate-400"}`}
+                  className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
                   size={20}
                 />
                 <input
@@ -191,11 +182,7 @@ export default function InventarioMonturas() {
                   type="text"
                   value={busqueda}
                   onChange={handleInputChange}
-                  placeholder={
-                    loading
-                      ? "BUSCANDO..."
-                      : "Buscar por nombre, código, marca, etc..."
-                  }
+                  placeholder="Buscar por nombre, código, marca, etc..."
                   className="w-full py-4 pl-12 pr-4 rounded-xl border border-slate-100 bg-slate-50 text-blue font-bold text-lg focus:border-blue focus:bg-white transition-all outline-none"
                 />
                 {/* Listado de autocompletado */}
@@ -249,239 +236,114 @@ export default function InventarioMonturas() {
                 )}
               </div>
 
-              <BaseButton
-                fullWidth={false}
-                onClick={() => setIsModalOpen(true)}
-              >
-                Finalizar
-              </BaseButton>
-
               <BaseButton fullWidth={false} onClick={descargarReporteExcel}>
                 Reporte
               </BaseButton>
             </header>
           </div>
 
-          {/* TABLAS */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            {[
-              lote.slice(0, Math.ceil(lote.length / 2)),
-              lote.slice(Math.ceil(lote.length / 2)),
-            ].map((col, cIdx) => (
-              <div
-                key={cIdx}
-                className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm"
-              >
-                <table className="w-full text-left">
-                  <thead className="bg-slate-50 border-b border-slate-100">
-                    <tr className="text-[10px] font-black text-blue uppercase tracking-widest">
-                      <th className="py-4 px-6 w-12 text-center">#</th>
-                      <th className="py-4 px-6">MONTURA / MODELO</th>
-                      <th className="py-4 px-6 text-center">ID MONTURA</th>
-                      <th className="py-4 px-6 text-center">STOCK ACTUAL</th>
-                      <th className="py-4 px-6 text-center">NUEVO STOCK</th>
-                      <th className="py-4 px-3 text-center w-12">Acción</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {col.map((item, i) => {
-                      const stockId = String(getProductoId(item));
-                      const isSelected =
-                        boxItem !== null &&
-                        getProductoId(item) === getProductoId(boxItem);
-                      return (
-                        <tr
-                          key={stockId}
-                          className={`transition-colors ${isSelected ? "bg-blue-light-6" : "hover:bg-slate-50"}`}
+          {/* TABLA (solo 1 fila) */}
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+            <table className="w-full text-left">
+              <thead className="bg-slate-50 border-b border-slate-100">
+                <tr className="text-[10px] font-black text-blue uppercase tracking-widest">
+                  <th className="py-4 px-6 w-12 text-center">#</th>
+                  <th className="py-4 px-6">MONTURA / MODELO</th>
+                  <th className="py-4 px-6 text-center">ID MONTURA</th>
+                  <th className="py-4 px-6 text-center">STOCK INICIAL</th>
+                  <th className="py-4 px-6 text-center">STOCK ACTUAL</th>
+                  <th className="py-4 px-6 text-center">CONTEO</th>
+                  <th className="py-4 px-3 text-center w-12">Acción</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {lote.map((item, i) => {
+                  const stockId = String(getProductoId(item));
+                  const isSelected =
+                    boxItem !== null &&
+                    getProductoId(item) === getProductoId(boxItem);
+                  return (
+                    <tr
+                      key={stockId}
+                      className={`transition-colors ${isSelected ? "bg-blue-light-6" : "hover:bg-slate-50"}`}
+                    >
+                      {/* N° correlativo */}
+                      <td className="py-3 px-6 text-[10px] font-bold text-slate-300 text-center">
+                        {i + 1}
+                      </td>
+
+                      {/* Montura / Modelo */}
+                      <td className="py-3 px-6">
+                        <p
+                          className={`font-bold text-sm uppercase ${isSelected ? "text-blue" : "text-slate-800"}`}
                         >
-                          {/* N° correlativo */}
-                          <td className="py-3 px-6 text-[10px] font-bold text-slate-300 text-center">
-                            {cIdx === 0
-                              ? i + 1
-                              : Math.ceil(lote.length / 2) + i + 1}
-                          </td>
+                          {item.marca} {item.codigo}
+                        </p>
+                      </td>
 
-                          {/* Montura / Modelo */}
-                          <td className="py-3 px-6">
-                            <p
-                              className={`font-bold text-sm uppercase ${isSelected ? "text-blue" : "text-slate-800"}`}
-                            >
-                              {item.marca} {item.codigo}
-                            </p>
-                          </td>
+                      {/* ID montura */}
+                      <td className="py-3 px-6 text-center">
+                        <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block whitespace-nowrap">
+                          {item.monturaId}
+                        </span>
+                      </td>
 
-                          {/* ID montura */}
-                          <td className="py-3 px-6 text-center">
-                            <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block whitespace-nowrap">
-                              {item.monturaId}
-                            </span>
-                          </td>
+                      {/* Stock inicial */}
+                      <td className="py-3 px-6 text-center text-sm font-bold text-blue">
+                        {item.producto?.stockAntesInventario}
+                      </td>
 
-                          {/* Stock actual */}
-                          <td className="py-3 px-6 text-center text-sm font-bold text-slate-500">
-                            {item.producto?.cantidad}
-                          </td>
+                      {/* Stock actual */}
+                      <td className="py-3 px-6 text-center text-sm font-bold text-slate-500">
+                        {item.producto?.cantidad}
+                      </td>
 
-                          {/* Nuevo stock */}
-                          <td className="py-3 px-6 text-center">
-                            <input
-                              type="text"
-                              value={dictStocks[stockId] || ""}
-                              onChange={(e) =>
-                                updateManual(stockId, e.target.value)
-                              }
-                              className={`w-12 py-1.5 border-2 rounded-lg text-center font-black text-sm ${isSelected ? "border-blue text-blue bg-white" : "border-slate-100 text-slate-400 bg-slate-50"}`}
-                            />
-                          </td>
-                          {/* Accion eliminar */}
-                          <td className="py-3 px-3 text-center">
-                            <BaseButtonIcon
-                              type="button"
-                              variant="danger"
-                              onClick={() => eliminarFila(stockId)}
-                            >
-                              <Trash2 size={16} />
-                            </BaseButtonIcon>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ))}
+                      {/* Conteo */}
+                      <td className="py-3 px-6 text-center">
+                        <input
+                          ref={conteoRef}
+                          type="text"
+                          value={dictStocks[stockId] || ""}
+                          onChange={(e) => updateManual(stockId, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              guardarFila(item);
+                            }
+                          }}
+                          disabled={idGuardando === stockId}
+                          className={`w-12 py-1.5 border-2 rounded-lg text-center font-black text-sm ${isSelected ? "border-blue text-blue bg-white" : "border-slate-100 text-slate-400 bg-slate-50"} ${idGuardando === stockId ? "opacity-50" : ""}`}
+                        />
+                      </td>
+                      {/* Accion eliminar */}
+                      <td className="py-3 px-3 text-center">
+                        <BaseButtonIcon
+                          type="button"
+                          variant="danger"
+                          onClick={() => eliminarFila(stockId)}
+                        >
+                          <Trash2 size={16} />
+                        </BaseButtonIcon>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
 
-        {/* MODAL DE FINALIZACIÓN */}
-        {isModalOpen && (
-          <ModalFrameWrapper size="lg">
-            <div className="pt-4 pb-16">
-              {/* Cabecera */}
-              <header className="flex flex-col items-center text-center mb-6">
-                <div className="w-14 h-14 bg-yellow-light-4 rounded-2xl flex items-center justify-center mb-3 rotate-3 shadow-sm border border-yellow-light-2">
-                  <PackageSearch
-                    className="w-7 h-7 text-yellow-dark"
-                    strokeWidth={1.5}
-                  />
-                </div>
-                <h3 className="text-2xl font-black text-slate-800 uppercase tracking-tight leading-none">
-                  Confirmar <span className="text-blue">Inventario</span>
-                </h3>
-              </header>
-
-              {/* Listado de Productos Modificados */}
-              <div className="mv-table-container max-h-[60vh] overflow-y-auto overflow-x-hidden">
-                <div className="mv-scroll-area">
-                  {productosModificados.length > 0 ? (
-                    <table className="mv-table w-full">
-                      <thead>
-                        <tr>
-                          <th className="mv-th !py-1.5 !px-3 text-left w-[28%]">
-                            Producto
-                          </th>
-                          <th className="mv-th !py-1.5 !px-1 text-center w-[14%]">
-                            ID Montura
-                          </th>
-                          <th className="mv-th !py-1.5 !px-1 text-center w-[16%]">
-                            Código
-                          </th>
-                          <th className="mv-th !py-1.5 !px-1 text-center w-[16%]">
-                            Código Montura
-                          </th>
-                          <th className="mv-th !py-1.5 !px-1 text-center w-[13%]">
-                            Stock Actual
-                          </th>
-                          <th className="mv-th !py-1.5 !px-1 text-center w-[13%]">
-                            Nuevo Stock
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-blue-light-6">
-                        {productosModificados.map((p) => (
-                          <tr key={getProductoId(p)} className="mv-tr">
-                            {/* Producto */}
-                            <td className="mv-td !py-1 !px-3">
-                              <span className="mv-text-main text-[11px] text-slate-700 block line-clamp-1">
-                                {p.marca}
-                              </span>
-                            </td>
-
-                            {/* ID montura */}
-                            <td className="mv-td !py-1 !px-1 text-center">
-                              <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block whitespace-nowrap">
-                                {p.monturaId ?? p.id}
-                              </span>
-                            </td>
-
-                            {/* Codigo de montura */}
-                            <td className="mv-td !py-1 !px-1 text-center">
-                              <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block whitespace-nowrap">
-                                {p.codigo}
-                              </span>
-                            </td>
-
-                            {/* Codigo de montura */}
-                            <td className="mv-td !py-1 !px-1 text-center">
-                              <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded inline-block whitespace-nowrap">
-                                {p.codigoMontura}
-                              </span>
-                            </td>
-
-                            {/* Stock actual */}
-                            <td className="mv-td !py-1 !px-1 text-center">
-                              <span className="font-mono text-[11px] font-bold text-slate-500">
-                                {p.producto?.cantidad ?? p.cantidad}
-                              </span>
-                            </td>
-
-                            {/* Nuevo stock */}
-                            <td className="mv-td !py-1 !px-1 text-center">
-                              <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-blue text-white font-black text-[10px]">
-                                {dictStocks[String(getProductoId(p))]}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center py-10 px-6 text-center">
-                      <CheckCircle className="w-8 h-8 text-green-500 mb-2" />
-                      <p className="text-slate-500 font-black text-[10px] uppercase tracking-tighter">
-                        Sin cambios detectados
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Acciones del Footer */}
-              <footer className="mt-6 grid grid-cols-2 gap-4">
-                <BaseButton
-                  variant="cancel"
-                  onClick={() => setIsModalOpen(false)}
-                >
-                  Cancelar
-                </BaseButton>
-                <BaseButton
-                  onClick={guardarInventario}
-                  disabled={productosModificados.length === 0}
-                >
-                  Guardar
-                </BaseButton>
-              </footer>
-            </div>
-          </ModalFrameWrapper>
-        )}
       </section>
-      <LoadingModal isOpen={loading} />
+      <LoadingModal isOpen={guardando} />
 
       <StatusModal
         isOpen={openModal}
         type={typeModal}
         message={statusMessage}
-        onClose={() => setOpenModal(false)}
+        onClose={() => {
+          setOpenModal(false);
+          inputRef.current?.focus();
+        }}
       />
 
     </>
